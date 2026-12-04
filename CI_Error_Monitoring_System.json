@@ -1,0 +1,367 @@
+{
+  "name": "CI_Error_Monitoring_System",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "4f2d5a67-ac24-4a49-be20-bb8a5d22f5c7",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        -400,
+        16
+      ],
+      "retryOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst items = $input.all();\n\n// ------------------------------\n// HELPER FUNCTIONS\n// ------------------------------\n\nfunction getValue(...values) {\n  for (const value of values) {\n    if (\n      value !== undefined &&\n      value !== null &&\n      value !== \"\"\n    ) {\n      return value;\n    }\n  }\n  return \"\";\n}\n\nfunction cleanText(value, maxLength = 3000) {\n  if (value === undefined || value === null) {\n    return \"\";\n  }\n\n  let textValue;\n\n  if (typeof value === \"string\") {\n    textValue = value;\n  } else {\n    try {\n      textValue = JSON.stringify(value);\n    } catch {\n      textValue = String(value);\n    }\n  }\n\n  return textValue.slice(0, maxLength);\n}\n\n// ------------------------------\n// ERROR TYPE CLASSIFICATION\n// ------------------------------\n\nfunction classifyError(message, errorName) {\n  const text = `${message} ${errorName}`.toLowerCase();\n\n  if (\n    text.includes(\"timeout\") ||\n    text.includes(\"timed out\")\n  ) {\n    return \"TIMEOUT\";\n  }\n\n  if (\n    text.includes(\"unauthorized\") ||\n    text.includes(\"authentication\") ||\n    text.includes(\"permission\") ||\n    text.includes(\"forbidden\")\n  ) {\n    return \"AUTH_PERMISSION\";\n  }\n\n  if (\n    text.includes(\"rate limit\") ||\n    text.includes(\"too many requests\")\n  ) {\n    return \"RATE_LIMIT\";\n  }\n\n  if (\n    text.includes(\"connection\") ||\n    text.includes(\"network\") ||\n    text.includes(\"econnrefused\")\n  ) {\n    return \"CONNECTION\";\n  }\n\n  if (\n    text.includes(\"duplicate\")\n  ) {\n    return \"DUPLICATE\";\n  }\n\n  if (\n    text.includes(\"validation\") ||\n    text.includes(\"invalid\") ||\n    text.includes(\"required\")\n  ) {\n    return \"VALIDATION\";\n  }\n\n  if (\n    text.includes(\"api\")\n  ) {\n    return \"API_ERROR\";\n  }\n\n  return \"WORKFLOW_ERROR\";\n}\n\n// ------------------------------\n// ERROR SEVERITY CLASSIFICATION\n// ------------------------------\n\nfunction classifySeverity(type, node, message) {\n  const text = `${node} ${message}`.toLowerCase();\n\n  if (\n    type === \"AUTH_PERMISSION\" ||\n    text.includes(\"data loss\") ||\n    text.includes(\"data corruption\") ||\n    /payment|billing|inventory|database/.test(\n      node.toLowerCase()\n    )\n  ) {\n    return \"HIGH\";\n  }\n\n  if (\n    type === \"VALIDATION\" ||\n    type === \"DUPLICATE\"\n  ) {\n    return \"LOW\";\n  }\n\n  return \"MEDIUM\";\n}\n\n// ------------------------------\n// MAIN PROCESSING\n// ------------------------------\n\nreturn items.map((item) => {\n\n  const data = item.json ?? {};\n\n  const execution = data.execution ?? {};\n  const workflow = data.workflow ?? {};\n\n  const error =\n    execution.error ??\n    data.error ??\n    {};\n\n  // Execution information\n\n  const executionId = getValue(\n    execution.id,\n    data.executionId\n  );\n\n  const workflowId = getValue(\n    workflow.id,\n    data.workflowId\n  );\n\n  const workflowName = getValue(\n    workflow.name,\n    data.workflowName,\n    \"Unknown Workflow\"\n  );\n\n  const failedNode = getValue(\n    execution.lastNodeExecuted,\n    error.node?.name,\n    error.nodeName,\n    data.lastNodeExecuted,\n    \"Unknown Node\"\n  );\n\n  // Error information\n\n  const errorMessage = getValue(\n    error.message,\n    error.description,\n    data.message,\n    \"Unknown Error\"\n  );\n\n  const errorName = getValue(\n    error.name,\n    error.type,\n    \"Unknown Error Type\"\n  );\n\n  // Short readable description\n  // Stack trace is NOT used here.\n\n  const errorDescription = getValue(\n    error.description,\n    error.message,\n    \"No additional description available\"\n  );\n\n  // Complete technical stack trace\n\n  const errorStack = getValue(\n    error.stack,\n    data.error?.stack,\n    \"No stack trace available\"\n  );\n\n  // Optional business information\n\n  const inquiryId = getValue(\n    data.Inquiry_ID,\n    data.inquiry_id,\n    data.context?.Inquiry_ID,\n    data.context?.inquiryId,\n    data.lead?.Inquiry_ID,\n    data.lead?.inquiryId\n  );\n\n  const retryOf = getValue(\n    execution.retryOf,\n    data.retryOf\n  );\n\n  const executionUrl = getValue(\n    execution.url,\n    data.executionUrl\n  );\n\n  // Classification\n\n  const errorType = classifyError(\n    errorMessage,\n    errorName\n  );\n\n  const errorSeverity = classifySeverity(\n    errorType,\n    failedNode,\n    errorMessage\n  );\n\n  // IDs and timestamp\n\n  const timestamp = new Date().toISOString();\n\n  const uniquePart =\n    Date.now().toString(36).toUpperCase() +\n    Math.random().toString(36).slice(2, 10).toUpperCase();\n\n  const errorId = `ERR-${uniquePart}`;\n\n  // ------------------------------\n  // FINAL OUTPUT\n  // ------------------------------\n\n  return {\n    json: {\n\n      Error_ID: errorId,\n\n      Execution_ID: executionId,\n\n      Workflow_Name: cleanText(\n        workflowName,\n        250\n      ),\n\n      Inquiry_ID: inquiryId,\n\n      Error_Type: errorType,\n\n      Error_Message: cleanText(\n        errorMessage,\n        2000\n      ),\n\n      Failed_Node: cleanText(\n        failedNode,\n        250\n      ),\n\n      Timestamp: timestamp,\n\n      Error_Status: \"NEW\",\n\n      Resolution: \"\",\n\n      Resolved_At: \"\",\n\n      Error_Severity: errorSeverity,\n\n      Execution_URL: executionUrl,\n\n      Error_Description: cleanText(\n        errorDescription,\n        3000\n      ),\n\n      Error_Stack: cleanText(\n        errorStack,\n        10000\n      ),\n\n      Error_Name: cleanText(\n        errorName,\n        250\n      ),\n\n      Workflow_ID: workflowId,\n\n      Retry_Of: retryOf\n\n    }\n  };\n});\n"
+      },
+      "id": "cf55219c-54ff-4cdc-be0c-6d70ab44628d",
+      "name": "Code in JavaScript",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -224,
+        16
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "8831463838",
+        "text": "=\n<b>🚨 WORKFLOW ERROR ALERT</b>\n\n━━━━━━━━━━━━━━━━━━\n\n<b>ERROR DETAILS</b>\n\n<b>Error ID:</b> {{ $json.Error_ID }}\n<b>Workflow:</b> {{ $json.Workflow_Name }}\n<b>Workflow ID:</b> {{ $json.Workflow_ID }}\n\n<b>Execution ID:</b> {{ $json.Execution_ID }}\n<b>Failed Node:</b> {{ $json.Failed_Node }}\n\n━━━━━━━━━━━━━━━━━━\n\n<b>ERROR INFORMATION</b>\n\n<b>Error Type:</b> {{ $json.Error_Type }}\n\n<b>Error Severity:</b> {{ $json.Error_Severity }}\n\n<b>Error Message:</b>\n{{ $json.Error_Message }}\n\n<b>Description:</b>\n{{ $json.Error_Description }}\n\n━━━━━━━━━━━━━━━━━━\n\n<b>TIME & STATUS</b>\n\n<b>Timestamp:</b> {{ $json.Timestamp }}\n<b>Status:</b> {{ $json.Error_Status }}\n<b>Retry Of:</b> {{ $json.Retry_Of }}\n\n━━━━━━━━━━━━━━━━━━\n\n<b>🔗 Execution Details:</b>\n<a href=\"{{ $json.Execution_URL }}\">Open Failed Execution</a>\n\n<b>⚠️ ACTION REQUIRED</b>\nPlease investigate and resolve this error.\n\n━━━━━━━━━━━━━━━━━━\n\n<i>This message was sent automatically with n8n</i>\n",
+        "additionalFields": {
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "3f3caca2-45d9-4dde-81cb-072438767006",
+      "name": "Send a text message",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        224,
+        -128
+      ],
+      "webhookId": "68b80b9b-31ba-4115-83e9-cce3145dffd3",
+      "credentials": {
+        "telegramApi": {
+          "id": "9TSNFyl6neMxjWWP",
+          "name": "Telegram account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "manishgarhi@gmail.com",
+        "subject": "={{ '🚨 ERROR ALERT | ' + ($json.Workflow_Name || 'Unknown Workflow') + ' | Execution #' + ($json.Execution_ID ?? 'N/A') }}",
+        "message": "=\n<!DOCTYPE html>\n<html>\n<body style=\"margin:0; padding:20px; background-color:#f3f4f6; font-family:Arial,sans-serif; color:#333333;\">\n\n<table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\"\n       style=\"max-width:700px; margin:auto; background:#ffffff; border:1px solid #dddddd;\">\n\n  <!-- HEADER -->\n  <tr>\n    <td style=\"background:#b42318; color:#ffffff; padding:24px;\">\n      <h2 style=\"margin:0; font-size:23px;\">WORKFLOW ERROR ALERT</h2>\n      <p style=\"margin:8px 0 0; font-size:14px;\">\n        An automated workflow execution has failed.\n      </p>\n    </td>\n  </tr>\n\n  <!-- ERROR DETAILS -->\n  <tr>\n    <td style=\"padding:22px;\">\n      <h3 style=\"color:#b42318; margin-top:0;\">1. ERROR DETAILS</h3>\n\n      <table width=\"100%\" cellpadding=\"10\" cellspacing=\"0\"\n             style=\"border-collapse:collapse; font-size:14px;\">\n\n        <tr>\n          <td style=\"border:1px solid #dddddd; font-weight:bold;\">Error ID</td>\n          <td style=\"border:1px solid #dddddd;\">{{ $json.Error_ID || 'Not available' }}</td>\n        </tr>\n\n        <tr>\n          <td style=\"border:1px solid #dddddd; font-weight:bold;\">Workflow Name</td>\n          <td style=\"border:1px solid #dddddd;\">{{ $json.Workflow_Name || 'Not available' }}</td>\n        </tr>\n\n        <tr>\n          <td style=\"border:1px solid #dddddd; font-weight:bold;\">Workflow ID</td>\n          <td style=\"border:1px solid #dddddd;\">{{ $json.Workflow_ID || 'Not available' }}</td>\n        </tr>\n\n        <tr>\n          <td style=\"border:1px solid #dddddd; font-weight:bold;\">Execution ID</td>\n          <td style=\"border:1px solid #dddddd;\">{{ $json.Execution_ID || 'Not available' }}</td>\n        </tr>\n\n        <tr>\n          <td style=\"border:1px solid #dddddd; font-weight:bold;\">Failed Node</td>\n          <td style=\"border:1px solid #dddddd;\">{{ $json.Failed_Node || 'Not available' }}</td>\n        </tr>\n\n      </table>\n    </td>\n  </tr>\n\n  <!-- ERROR INFORMATION -->\n  <tr>\n    <td style=\"padding:0 22px 22px;\">\n      <h3 style=\"color:#b42318;\">2. ERROR INFORMATION</h3>\n\n      <table width=\"100%\" cellpadding=\"10\" cellspacing=\"0\"\n             style=\"border-collapse:collapse; font-size:14px;\">\n\n        <tr>\n          <td style=\"border:1px solid #dddddd; font-weight:bold;\">Error Type</td>\n          <td style=\"border:1px solid #dddddd;\">{{ $json.Error_Type || 'Not available' }}</td>\n        </tr>\n\n        <tr>\n          <td style=\"border:1px solid #dddddd; font-weight:bold;\">Error Severity</td>\n          <td style=\"border:1px solid #dddddd;\">\n            <span style=\"display:inline-block; padding:5px 10px; border-radius:4px; font-weight:bold;\n              background:{{ $json.Error_Severity === 'HIGH' ? '#fee2e2' : ($json.Error_Severity === 'LOW' ? '#dcfce7' : '#fef3c7') }};\n              color:{{ $json.Error_Severity === 'HIGH' ? '#991b1b' : ($json.Error_Severity === 'LOW' ? '#166534' : '#92400e') }};\">\n              {{ $json.Error_Severity || 'Not available' }}\n            </span>\n          </td>\n        </tr>\n\n        <tr>\n          <td style=\"border:1px solid #dddddd; font-weight:bold;\">Error Message</td>\n          <td style=\"border:1px solid #dddddd; white-space:pre-wrap; overflow-wrap:anywhere;\">{{ $json.Error_Message || 'Not available' }}</td>\n        </tr>\n\n        <tr>\n          <td style=\"border:1px solid #dddddd; font-weight:bold;\">Description</td>\n          <td style=\"border:1px solid #dddddd; white-space:pre-wrap; overflow-wrap:anywhere;\">{{ $json.Error_Description || 'Not available' }}</td>\n        </tr>\n\n      </table>\n    </td>\n  </tr>\n\n  <!-- TIME AND STATUS -->\n  <tr>\n    <td style=\"padding:0 22px 22px;\">\n      <h3 style=\"color:#b42318;\">3. TIME &amp; STATUS</h3>\n\n      <table width=\"100%\" cellpadding=\"10\" cellspacing=\"0\"\n             style=\"border-collapse:collapse; font-size:14px;\">\n\n        <tr>\n          <td style=\"border:1px solid #dddddd; font-weight:bold;\">Timestamp</td>\n          <td style=\"border:1px solid #dddddd;\">{{ $json.Timestamp || 'Not available' }}</td>\n        </tr>\n\n        <tr>\n          <td style=\"border:1px solid #dddddd; font-weight:bold;\">Error Status</td>\n          <td style=\"border:1px solid #dddddd;\">{{ $json.Error_Status || 'Not available' }}</td>\n        </tr>\n\n        <tr>\n          <td style=\"border:1px solid #dddddd; font-weight:bold;\">Retry Of</td>\n          <td style=\"border:1px solid #dddddd;\">{{ $json.Retry_Of || 'Not applicable' }}</td>\n        </tr>\n\n      </table>\n    </td>\n  </tr>\n\n  <!-- EXECUTION LINK -->\n  <tr>\n    <td style=\"padding:0 22px 25px; text-align:center;\">\n      <a href=\"{{ $json.Execution_URL || '#' }}\"\n         style=\"display:inline-block; background:#2563eb; color:#ffffff;\n                padding:13px 22px; text-decoration:none; border-radius:5px;\n                font-weight:bold; font-size:14px;\">\n        OPEN FAILED EXECUTION\n      </a>\n    </td>\n  </tr>\n\n  <!-- ACTION REQUIRED -->\n  <tr>\n    <td style=\"background:#fff7ed; border-top:1px solid #fed7aa; padding:20px;\">\n      <h3 style=\"color:#c2410c; margin:0 0 8px;\">ACTION REQUIRED</h3>\n      <p style=\"margin:0; font-size:14px; line-height:1.6;\">\n        Please investigate the failed workflow, identify the root cause,\n        and take the necessary corrective action.\n      </p>\n    </td>\n  </tr>\n\n  <!-- FOOTER -->\n  <tr>\n    <td style=\"background:#f3f4f6; padding:16px; text-align:center;\n               color:#777777; font-size:12px;\">\n      This email was generated automatically by n8n Error Monitoring System.\n    </td>\n  </tr>\n\n</table>\n\n</body>\n</html>\n",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        208,
+        96
+      ],
+      "id": "e31ebc82-ead5-4029-9171-9ddb3ad8c8ce",
+      "name": "Send a message",
+      "webhookId": "0509f7bc-b73b-44d8-b2e8-af7c881fd147",
+      "retryOnFail": true,
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "4eSCPRpUycW8JkXs",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1-bBW0lj78nJneLDl7uPd5ygIr8wBjJjNLxduaJSO0uM",
+          "mode": "list",
+          "cachedResultName": "Coaching_Institute_Lead_Management",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1-bBW0lj78nJneLDl7uPd5ygIr8wBjJjNLxduaJSO0uM/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 645938943,
+          "mode": "list",
+          "cachedResultName": "Error_Logs",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1-bBW0lj78nJneLDl7uPd5ygIr8wBjJjNLxduaJSO0uM/edit#gid=645938943"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Error_ID": "={{ $json.Error_ID }}",
+            "Execution_ID": "={{ $json.Execution_ID }}",
+            "Workflow_Name": "={{ $json.Workflow_Name }}",
+            "Error_Type": "={{ $json.Error_Type }}",
+            "Error_Message": "={{ $json.Error_Message }}",
+            "Timestamp": "={{ $json.Timestamp }}",
+            "Error_Status": "={{ $json.Error_Status }}",
+            "Failed_Node": "={{ $json.Failed_Node }}",
+            "Execution_URL": "={{ $json.Execution_URL }}",
+            "Inquiry_ID": "={{ $json.Inquiry_ID }}",
+            "Resolution": "={{ $json.Resolution }}",
+            "Resolved_At": "={{ $json.Resolved_At }}",
+            "Error_Description": "={{ $json.Error_Description }}",
+            "Error_Severity": "={{ $json.Error_Severity }}",
+            "Workflow ID": "={{ $json.Workflow_ID }}",
+            "Retry_Of": "={{ $json.Retry_Of }}",
+            "Error_Stack": "="
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Error_ID",
+              "displayName": "Error_ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Execution_ID",
+              "displayName": "Execution_ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Workflow_Name",
+              "displayName": "Workflow_Name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Inquiry_ID",
+              "displayName": "Inquiry_ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Error_Type",
+              "displayName": "Error_Type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Error_Message",
+              "displayName": "Error_Message",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Failed_Node",
+              "displayName": "Failed_Node",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Timestamp",
+              "displayName": "Timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Error_Status",
+              "displayName": "Error_Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Resolution",
+              "displayName": "Resolution",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Resolved_At",
+              "displayName": "Resolved_At",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Execution_URL",
+              "displayName": "Execution_URL",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Error_Description",
+              "displayName": "Error_Description",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Error_Severity",
+              "displayName": "Error_Severity",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Workflow ID",
+              "displayName": "Workflow ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Retry_Of",
+              "displayName": "Retry_Of",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Error_Stack",
+              "displayName": "Error_Stack",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        0,
+        16
+      ],
+      "id": "497a8d3e-cf22-455e-8456-7fa1b7f5b5a5",
+      "name": "Append row in sheet",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "13lWXl5syPZ3SRpS",
+          "name": "Google Sheets account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "Append row in sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append row in sheet": {
+      "main": [
+        [
+          {
+            "node": "Send a text message",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Send a message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timeSavedMode": "fixed",
+    "errorWorkflow": "uw5DWCWniIHhj9hQ",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": false
+  },
+  "versionId": "2a942c31-05d1-4a47-bb9e-3d90ed0a2aca",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "5762917c81132d5a4a4dd048c72bbcd2b374e528708c4b2bc5894a224cfa9793"
+  },
+  "nodeGroups": [],
+  "id": "uw5DWCWniIHhj9hQ",
+  "tags": []
+}
